@@ -2,25 +2,30 @@
 from microbit import *
 import radio
 import music
-versionToken="pct"
+#versionToken="pct" # perceptron, 1st model ever
+versionToken="pcc" # distributed counter, 2nd model. towards framework abstraction
+if versionToken != "pcc":
+    raise NotImplementedError("versionToken must be 'pcc', models are not modular yet. HELP needed!!") 
 messageBusMax=9 #min is 0, one digit avoids scrolling
-roleWeight={"A":1,"B":2}
-roleCounterMax={"A":3,"B":6}
+#roleWeight={"A":1,"B":2} #other model
+roleCounterMax={"A":4}# the counting base, "lt", not so funny above 4. 
 
-roleDesc={"A":"perceptron input, weight:{}".format(roleWeight["A"]),
-     "B":"perceptron input, weight:{}".format(roleWeight["B"]),
-     "Z":"perceptron output, activation function: a+b>4",}
+roleDesc={"A":"units counter",
+     "B":"tens counter",
+     "C":"houndreds counter",}
 
 roleList=list(roleDesc.keys())
 
-validOriginRolesPerDestination={"A":list(),
-     "B":list(),
-     "Z":("A","B")}
+validOriginRolesPerDestination={"A":list(), #empty list, means no roles are valid origin
+     "B":("A"),
+     "C":("B")}
+
+validVerbs=("increment","reset")
 
 #
 # this node's defeault config
 #
-currentRole=roleList[0]
+currentRole="A"#roleList[0]
 messageBus=0
 
 def errorHandler(halt=False,errorCode=0,desc="desc"):
@@ -46,7 +51,7 @@ class modelCls():
     def __init__(self,role,pktIn,pktOut):
         if role in roleList:
             self.role=role
-            self.counter={"A":0,"B":0}
+            self.counter={"A":0,"B":0,"C":0}
             self.out=0
             self.pktIn=pktIn
             self.pktOut=pktOut
@@ -67,28 +72,31 @@ class modelCls():
 
             
     def updateOutput(self):
-        prevOut=self.out
-        counters_sum=self.counter["A"]+self.counter["B"]
-        if counters_sum >=self.outThreshold:
-            self.out=1
-            if  self.out!=prevOut:
-                music.pitch(frequency=500,duration=250,wait=False)
-        else:
-            self.out=0
-            if  self.out!=prevOut:            
-                music.pitch(frequency=7000,duration=500,wait=False)
-        display.show(counters_sum)
-        for _ in range(5):
-            display.set_pixel(4,_,9*self.out)
-
-            
+        display.show(self.counter[self.role])
+        self.out=self.counter[self.role]
 
     
     def message(self,paramDict):
-        if self.role=="Z":
-            if paramDict["origin"] in self.counter.keys():
+        if True or self.role!="A": #no double-checking
+            if paramDict["origin"] in validOriginRolesPerDestination[self.role]:
                 try:
-                    self.counter[paramDict["origin"]]=int(paramDict["payload"])
+                    if paramDict["payload"] not in validVerbs:
+                        raise ValueError("invalid payload:"+str(paramDict["payload"]))
+                    if paramDict["payload"] == validVerbs[0]: #"increment"
+                        self.counter[self.role]+=1
+                        if self.counter[self.role] >=roleCounterMax["A"]: #only "A" matters
+                            self.counter[self.role]=0
+                            music.pitch(frequency=500,duration=250,wait=False)        
+                            encoded=pktOut.encode("increment")
+                            radio.send(encoded)     
+                    elif paramDict["payload"] == validVerbs[1]: #"reset"
+                            self.counter[self.role]=0
+                            music.pitch(frequency=1500,duration=550,wait=False)        
+                            encoded=pktOut.encode("reset")
+                            radio.send(encoded)     
+
+
+
                     self.updateOutput()
                 except Exception as e:
                     print("DEBUG:{}:model.message():{}".format(self.role,e))        
@@ -100,29 +108,24 @@ class modelCls():
             pass
 
     def button(self,paramDict):
-        if self.role in ("A","B"):
-            increment=1
-            increment*=roleWeight[self.role] #apply perceptron input's weight parameter
+        if self.role in ("A"): #only role accepting button events
             if paramDict["button"]=="a":
-                if self.counter[self.role]+increment > roleCounterMax[self.role]:
-                    increment=0
-                else:
-                    self.counter[self.role]+=increment
+                self.counter[self.role]=0
+                music.pitch(frequency=500,duration=250,wait=False)        
+                encoded=pktOut.encode("reset")
+                radio.send(encoded)     
             elif paramDict["button"]=="b":
-                if self.counter[self.role]-increment < 0:
-                    increment=0
-                else:
-                    self.counter[self.role]-=increment          
+                self.counter[self.role]+=1
+                if self.counter[self.role] >=roleCounterMax["A"]: #only "A" matters
+                    self.counter[self.role]=0   
+                    music.pitch(frequency=1500,duration=550,wait=False)        
+                    encoded=pktOut.encode("increment")
+                    radio.send(encoded)     
             else:
                 print("WARN:{}:model.button():paramDict[button] '{}' not implmented".format(self.role,paramDict["button"]))                
                 increment=0 #just to strigger the beep
-            if increment==0:                
-                #music.pitch(frequency=500,duration=150,wait=False) # no beep, pls!!
-                pass
             #if increment!=0 #send even if nathing changed, just to recover lost sync with Z
             display.show(self.counter[self.role])
-            encoded=pktOut.encode(self.counter[self.role])
-            radio.send(encoded)     
         else:
             print("DEBUG:{}:model.button():paramDict[button] '{}' not implmented".format(self.role,paramDict["button"]))                
 
